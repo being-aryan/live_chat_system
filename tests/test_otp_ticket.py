@@ -1,5 +1,5 @@
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
-from unittest.mock import patch, AsyncMock
 
 import pytest
 
@@ -17,7 +17,9 @@ def test_otp_is_six_digits_and_hash_is_user_bound():
 
 def test_otp_hash_changes_when_code_changes():
     user_id = uuid4()
-    assert OTPManager.hash_otp("123456", user_id) != OTPManager.hash_otp("123457", user_id)
+    assert OTPManager.hash_otp("123456", user_id) != OTPManager.hash_otp(
+        "123457", user_id
+    )
 
 
 def test_otp_keys_are_namespaced_by_user():
@@ -29,6 +31,7 @@ def test_otp_keys_are_namespaced_by_user():
 
 def test_otp_configuration_requires_long_secret(monkeypatch):
     from app.config import settings
+
     monkeypatch.setattr(settings, "OTP_SECRET_KEY", "too-short")
     with pytest.raises(RuntimeError):
         OTPManager.validate_configuration()
@@ -50,5 +53,8 @@ async def test_consume_empty_ticket_returns_none():
 
 @pytest.mark.asyncio
 async def test_consume_ticket_returns_none_for_missing_ticket():
-    with patch("app.managers.websocket_ticket_manager.redis_client.getdel", new=AsyncMock(return_value=None)):
+    with patch(
+        "app.managers.websocket_ticket_manager.redis_client.getdel",
+        new=AsyncMock(return_value=None),
+    ):
         assert await WebSocketTicketManager.consume_ticket("missing") is None

@@ -11,7 +11,9 @@ from app.managers.websocket_ticket_manager import WebSocketTicketManager
 @pytest.mark.asyncio
 async def test_create_ticket_stores_hashed_key_and_expiry(monkeypatch):
     set_value = AsyncMock(return_value=True)
-    monkeypatch.setattr("app.managers.websocket_ticket_manager.redis_client.set", set_value)
+    monkeypatch.setattr(
+        "app.managers.websocket_ticket_manager.redis_client.set", set_value
+    )
     user_id, session_id = uuid4(), uuid4()
 
     ticket = await WebSocketTicketManager.create_ticket(user_id, session_id, 123456)
@@ -31,7 +33,9 @@ async def test_create_ticket_stores_hashed_key_and_expiry(monkeypatch):
 @pytest.mark.asyncio
 async def test_create_ticket_fails_after_three_collisions(monkeypatch):
     set_value = AsyncMock(return_value=False)
-    monkeypatch.setattr("app.managers.websocket_ticket_manager.redis_client.set", set_value)
+    monkeypatch.setattr(
+        "app.managers.websocket_ticket_manager.redis_client.set", set_value
+    )
 
     with pytest.raises(RedisError):
         await WebSocketTicketManager.create_ticket(uuid4(), uuid4(), 123)
@@ -42,13 +46,17 @@ async def test_create_ticket_fails_after_three_collisions(monkeypatch):
 @pytest.mark.asyncio
 async def test_consume_ticket_decodes_payload_once(monkeypatch):
     user_id, session_id = uuid4(), uuid4()
-    raw = json.dumps({
-        "user_id": str(user_id),
-        "session_id": str(session_id),
-        "access_expires_at": 987,
-    })
+    raw = json.dumps(
+        {
+            "user_id": str(user_id),
+            "session_id": str(session_id),
+            "access_expires_at": 987,
+        }
+    )
     getdel = AsyncMock(return_value=raw)
-    monkeypatch.setattr("app.managers.websocket_ticket_manager.redis_client.getdel", getdel)
+    monkeypatch.setattr(
+        "app.managers.websocket_ticket_manager.redis_client.getdel", getdel
+    )
 
     result = await WebSocketTicketManager.consume_ticket("one-time-ticket")
 
@@ -59,6 +67,8 @@ async def test_consume_ticket_decodes_payload_once(monkeypatch):
 @pytest.mark.asyncio
 async def test_consume_ticket_rejects_malformed_payload(monkeypatch):
     getdel = AsyncMock(return_value='{"user_id":"bad"}')
-    monkeypatch.setattr("app.managers.websocket_ticket_manager.redis_client.getdel", getdel)
+    monkeypatch.setattr(
+        "app.managers.websocket_ticket_manager.redis_client.getdel", getdel
+    )
 
     assert await WebSocketTicketManager.consume_ticket("ticket") is None

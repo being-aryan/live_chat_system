@@ -1,4 +1,3 @@
-from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -14,9 +13,13 @@ class FakeSocket:
         self.fail = fail
         self.accepted = False
         self.messages = []
-    async def accept(self): self.accepted = True
+
+    async def accept(self):
+        self.accepted = True
+
     async def send_json(self, data):
-        if self.fail: raise RuntimeError("closed")
+        if self.fail:
+            raise RuntimeError("closed")
         self.messages.append(data)
 
 
@@ -28,6 +31,7 @@ def test_email_header_sanitization_and_masking():
 
 def test_email_configuration_rejects_missing_values(monkeypatch):
     from app.config import settings
+
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "")
     with pytest.raises(RuntimeError):
         EmailService.validate_configuration()

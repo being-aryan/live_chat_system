@@ -5,6 +5,7 @@ import jwt
 import pytest
 from jwt.exceptions import InvalidTokenError
 
+from app.config import settings
 from app.core.jwt import create_access_token, decode_access_token
 from app.core.security import (
     generate_refresh_token,
@@ -12,7 +13,6 @@ from app.core.security import (
     hash_refresh_token,
     verify_password,
 )
-from app.config import settings
 
 
 def test_password_hash_round_trip():
@@ -42,27 +42,51 @@ def test_access_token_round_trip_has_required_claims():
 @pytest.mark.parametrize("claim", ["refresh", "id", ""])
 def test_decode_rejects_non_access_token_type(claim):
     now = datetime.now(UTC)
-    token = jwt.encode({"sub": str(uuid4()), "sid": str(uuid4()), "iat": now,
-                        "exp": now + timedelta(minutes=5), "type": claim},
-                       settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    token = jwt.encode(
+        {
+            "sub": str(uuid4()),
+            "sid": str(uuid4()),
+            "iat": now,
+            "exp": now + timedelta(minutes=5),
+            "type": claim,
+        },
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
     with pytest.raises(InvalidTokenError):
         decode_access_token(token)
 
 
 def test_decode_rejects_invalid_session_uuid():
     now = datetime.now(UTC)
-    token = jwt.encode({"sub": str(uuid4()), "sid": "not-a-uuid", "iat": now,
-                        "exp": now + timedelta(minutes=5), "type": "access"},
-                       settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    token = jwt.encode(
+        {
+            "sub": str(uuid4()),
+            "sid": "not-a-uuid",
+            "iat": now,
+            "exp": now + timedelta(minutes=5),
+            "type": "access",
+        },
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
     with pytest.raises(InvalidTokenError):
         decode_access_token(token)
 
 
 def test_decode_rejects_expired_and_tampered_tokens():
     now = datetime.now(UTC)
-    expired = jwt.encode({"sub": str(uuid4()), "sid": str(uuid4()), "iat": now-timedelta(hours=1),
-                          "exp": now-timedelta(minutes=1), "type": "access"},
-                         settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    expired = jwt.encode(
+        {
+            "sub": str(uuid4()),
+            "sid": str(uuid4()),
+            "iat": now - timedelta(hours=1),
+            "exp": now - timedelta(minutes=1),
+            "type": "access",
+        },
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
     with pytest.raises(InvalidTokenError):
         decode_access_token(expired)
     valid = create_access_token(str(uuid4()), uuid4())

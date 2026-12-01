@@ -142,7 +142,7 @@ class ChatAPIClient:
                     if self.on_tokens_refreshed:
                         self.on_tokens_refreshed(self.access_token, self.refresh_token)
                     return True
-            except (httpx.RequestError, ValueError, KeyError, APIError):
+            except httpx.RequestError, ValueError, KeyError, APIError:
                 logger.warning("Access-token refresh failed", exc_info=True)
             return False
 

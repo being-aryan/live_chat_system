@@ -1,4 +1,5 @@
 """Focused unit tests for repository methods not exercised by the starter suite."""
+
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -73,7 +74,10 @@ async def test_conversation_repository_create_membership_and_queries():
     assert await ConversationRepository.create(db, entity) is entity
     assert await ConversationRepository.add_member(db, entity) is entity
     assert await ConversationRepository.get_by_id(db, entity.id) is entity
-    assert await ConversationRepository.get_direct_conversation(db, uuid4(), uuid4()) is entity
+    assert (
+        await ConversationRepository.get_direct_conversation(db, uuid4(), uuid4())
+        is entity
+    )
     assert await ConversationRepository.is_member(db, uuid4(), uuid4()) is True
     assert await ConversationRepository.get_member(db, uuid4(), uuid4()) is entity
     await ConversationRepository.remove_member(db, entity)
@@ -89,7 +93,10 @@ async def test_conversation_repository_list_and_boolean_queries():
     db.add_all = MagicMock()
     db.execute.return_value = result_scalars([uuid4()])
     assert len(await ConversationRepository.get_co_participant_ids(db, uuid4())) == 1
-    assert await ConversationRepository.have_common_conversation(db, uuid4(), uuid4()) is True
+    assert (
+        await ConversationRepository.have_common_conversation(db, uuid4(), uuid4())
+        is True
+    )
     assert await ConversationRepository.get_user_conversations(db, uuid4())
 
 
@@ -109,7 +116,9 @@ async def test_message_repository_crud_and_cursor_validation():
     assert await MessageRepository.soft_delete(db, message) is message
     assert message.deleted_at is not None
     with pytest.raises(ValueError, match="Both before_created_at"):
-        await MessageRepository.get_conversation_messages(db, uuid4(), before_id=uuid4())
+        await MessageRepository.get_conversation_messages(
+            db, uuid4(), before_id=uuid4()
+        )
     db.execute.return_value = result_scalars([message])
     assert await MessageRepository.get_conversation_messages(db, uuid4()) == [message]
 
@@ -126,9 +135,16 @@ async def test_message_receipt_repository_create_many_and_status_updates():
     assert await MessageReceiptRepository.create(db, receipt) is receipt
     assert await MessageReceiptRepository.create_many(db, []) == []
     assert await MessageReceiptRepository.create_many(db, [receipt]) == [receipt]
-    assert await MessageReceiptRepository.get_by_message_and_user(db, receipt.message_id, receipt.user_id) is receipt
+    assert (
+        await MessageReceiptRepository.get_by_message_and_user(
+            db, receipt.message_id, receipt.user_id
+        )
+        is receipt
+    )
     db.execute.return_value = result_scalars([receipt])
-    assert await MessageReceiptRepository.get_by_message(db, receipt.message_id) == [receipt]
+    assert await MessageReceiptRepository.get_by_message(db, receipt.message_id) == [
+        receipt
+    ]
     assert await MessageReceiptRepository.mark_delivered(db, receipt) is receipt
     assert await MessageReceiptRepository.mark_read(db, receipt) is receipt
     assert receipt.delivered_at is not None and receipt.read_at is not None
@@ -142,21 +158,39 @@ async def test_user_session_repository_queries_and_mutations():
     db.add = MagicMock()
     db.add_all = MagicMock()
     from datetime import UTC, datetime, timedelta
-    session = UserSession(user_id=uuid4(), refresh_token_hash="hash", family_id=uuid4(), expires_at=datetime.now(UTC) + timedelta(days=1))
+
+    session = UserSession(
+        user_id=uuid4(),
+        refresh_token_hash="hash",
+        family_id=uuid4(),
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
     db.execute.return_value = result_one(session)
     assert await UserSessionRepository.create(db, session) is session
     assert await UserSessionRepository.get_by_token_hash(db, "hash") is session
     assert await UserSessionRepository.get_by_id(db, session.id) is session
-    assert await UserSessionRepository.get_active_session(db, session.id, session.user_id) is session
-    replacement = UserSession(user_id=session.user_id, refresh_token_hash="new", family_id=session.family_id, expires_at=session.expires_at)
+    assert (
+        await UserSessionRepository.get_active_session(db, session.id, session.user_id)
+        is session
+    )
+    replacement = UserSession(
+        user_id=session.user_id,
+        refresh_token_hash="new",
+        family_id=session.family_id,
+        expires_at=session.expires_at,
+    )
     await UserSessionRepository.link_replacement(db, session, replacement)
     assert session.replaced_by_id == replacement.id
     await UserSessionRepository.revoke(db, session)
     db.execute.return_value = SimpleNamespace(rowcount=2, scalars=MagicMock())
     assert await UserSessionRepository.revoke_all_for_user(db, session.user_id) == 2
     db.execute.return_value = result_scalars([session])
-    assert await UserSessionRepository.get_active_sessions(db, session.user_id) == [session]
-    assert await UserSessionRepository.get_sessions_by_family(db, session.family_id) == [session]
+    assert await UserSessionRepository.get_active_sessions(db, session.user_id) == [
+        session
+    ]
+    assert await UserSessionRepository.get_sessions_by_family(
+        db, session.family_id
+    ) == [session]
     db.execute.return_value = SimpleNamespace(rowcount=1)
     assert await UserSessionRepository.revoke_family(db, session.family_id) == 1
 
@@ -178,4 +212,7 @@ async def test_device_token_repository_hash_and_empty_inputs():
     assert await DeviceTokenRepository.delete_all_for_user(db, uuid4()) == 3
     db.execute.return_value = result_one(None)
     assert await DeviceTokenRepository.delete_for_user(db, uuid4(), uuid4()) is False
-    assert await DeviceTokenRepository.delete_by_token_for_user(db, token, uuid4()) is False
+    assert (
+        await DeviceTokenRepository.delete_by_token_for_user(db, token, uuid4())
+        is False
+    )

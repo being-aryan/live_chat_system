@@ -3,10 +3,15 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.auth import RefreshRequest, TokenResponse, VerifyEmailRequest, ResendVerificationRequest
-from app.schemas.message import MessageCreate, MessageUpdate
+from app.schemas.auth import (
+    RefreshRequest,
+    ResendVerificationRequest,
+    TokenResponse,
+    VerifyEmailRequest,
+)
 from app.schemas.conversation import GroupConversationCreate, GroupNameUpdate
-from app.schemas.notification import DeviceTokenRegister, DeviceTokenUnregister
+from app.schemas.message import MessageCreate, MessageUpdate
+from app.schemas.notification import DeviceTokenRegister
 from app.schemas.user import UserCreate, UserLogin
 
 
@@ -29,7 +34,7 @@ def test_auth_schemas_validate_and_default_token_type():
 
 
 def test_group_schemas_trim_names_and_reject_duplicates_or_blank():
-    first, second = uuid4(), uuid4()
+    first, _second = uuid4(), uuid4()
     assert GroupConversationCreate(name="  Team  ", member_ids=[first]).name == "Team"
     assert GroupNameUpdate(name="  New name ").name == "New name"
     with pytest.raises(ValidationError):

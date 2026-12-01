@@ -13,7 +13,9 @@ def test_expired_unverified_user_detection():
         is_email_verified=False,
         created_at=now - timedelta(days=3),
     )
-    verified = SimpleNamespace(is_email_verified=True, created_at=now - timedelta(days=3))
+    verified = SimpleNamespace(
+        is_email_verified=True, created_at=now - timedelta(days=3)
+    )
     recent = SimpleNamespace(is_email_verified=False, created_at=now)
 
     assert UserManager._is_expired_unverified(expired, now) is True
@@ -33,7 +35,9 @@ async def test_get_user_by_email_normalizes_email(monkeypatch):
     result = await UserManager.get_user_by_email(object(), "  PERSON@Example.COM ")
 
     assert result is expected
-    repository.assert_awaited_once_with(repository.call_args.args[0], "person@example.com")
+    repository.assert_awaited_once_with(
+        repository.call_args.args[0], "person@example.com"
+    )
 
 
 @pytest.mark.asyncio
@@ -44,7 +48,9 @@ async def test_authenticate_user_returns_none_when_user_missing(monkeypatch):
     )
     monkeypatch.setattr("app.managers.user_manager.UserRepository.get_by_email", lookup)
     with password_check as verify:
-        result = await UserManager.authenticate_user(object(), " PERSON@EXAMPLE.COM ", "password")
+        result = await UserManager.authenticate_user(
+            object(), " PERSON@EXAMPLE.COM ", "password"
+        )
 
     assert result is None
     assert lookup.await_args.args[1] == "person@example.com"

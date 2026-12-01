@@ -103,7 +103,7 @@ def format_timestamp(dt_str: str | None) -> str:
         target_tz = get_current_zoneinfo()
         local_dt = dt.astimezone(target_tz)
         return local_dt.strftime("%I:%M %p · %b %d")
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return str(dt_str)
 
 
@@ -118,7 +118,7 @@ def format_last_seen(dt_str: str | None) -> str:
         target_tz = get_current_zoneinfo()
         local_dt = dt.astimezone(target_tz)
         return f"Last seen {local_dt.strftime('%I:%M %p · %b %d')}"
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return "Offline"
 
 
@@ -703,7 +703,7 @@ def render_main_app():
                         dt = dt.replace(tzinfo=UTC)
                     if (datetime.now(UTC) - dt.astimezone(UTC)).total_seconds() < 60:
                         other_is_online = True
-                except (ValueError, TypeError):
+                except ValueError, TypeError:
                     logger.debug(
                         "Could not parse incoming message timestamp", exc_info=True
                     )

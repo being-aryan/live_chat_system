@@ -1,4 +1,3 @@
-
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -34,10 +33,7 @@ def test_modified_token():
     )
 
     header, payload, signature = token.split(".")
-    modified_signature = (
-        ("A" if signature[0] != "A" else "B")
-        + signature[1:]
-    )
+    modified_signature = ("A" if signature[0] != "A" else "B") + signature[1:]
     modified_token = f"{header}.{payload}.{modified_signature}"
 
     with pytest.raises(InvalidTokenError):
