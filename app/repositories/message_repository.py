@@ -53,9 +53,7 @@ class MessageRepository:
         )
 
         if (before_created_at is None) != (before_id is None):
-            raise ValueError(
-                "Both before_created_at and before_id are required"
-            )
+            raise ValueError("Both before_created_at and before_id are required")
 
         if before_created_at is not None and before_id is not None:
             statement = statement.where(
@@ -69,9 +67,9 @@ class MessageRepository:
             )
 
         result = await db.execute(
-            statement
-            .order_by(Message.created_at.desc(), Message.id.desc())
-            .limit(limit + 1)
+            statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(
+                limit + 1
+            )
         )
         return list(result.scalars().all())
 

@@ -61,6 +61,24 @@ class RedisPubSubManager:
             json.dumps(event),
         )
 
+    async def publish_to_users(
+        self,
+        user_ids: list[UUID],
+        message: dict,
+    ) -> None:
+        if not user_ids:
+            return
+        event = {
+            "target": "users",
+            "user_ids": [str(uid) for uid in user_ids],
+            "message": message,
+        }
+
+        await redis_client.publish(
+            self.CHANNEL,
+            json.dumps(event),
+        )
+
     async def publish_broadcast(
         self,
         message: dict,
@@ -101,17 +119,13 @@ class RedisPubSubManager:
                     await self._process_event(event["data"])
 
                 if not self._stopping:
-                    logger.warning(
-                        "Redis Pub/Sub listener disconnected"
-                    )
+                    logger.warning("Redis Pub/Sub listener disconnected")
 
             except asyncio.CancelledError:
                 raise
 
             except RedisError:
-                logger.exception(
-                    "Redis Pub/Sub connection failed"
-                )
+                logger.exception("Redis Pub/Sub connection failed")
 
             finally:
                 if self.pubsub:
@@ -119,9 +133,7 @@ class RedisPubSubManager:
                         await self.pubsub.unsubscribe(self.CHANNEL)
                         await self.pubsub.aclose()
                     except RedisError:
-                        logger.exception(
-                            "Error closing Redis Pub/Sub connection"
-                        )
+                        logger.exception("Error closing Redis Pub/Sub connection")
                     finally:
                         self.pubsub = None
 
@@ -129,8 +141,7 @@ class RedisPubSubManager:
                 break
 
             connection_duration = (
-                asyncio.get_running_loop().time()
-                - connection_started_at
+                asyncio.get_running_loop().time() - connection_started_at
             )
 
             if connection_duration >= 60:
@@ -163,6 +174,13 @@ class RedisPubSubManager:
                     message=message,
                 )
 
+            elif target == "users":
+                for raw_uid in payload.get("user_ids", []):
+                    await connection_manager.send_to_user(
+                        user_id=UUID(raw_uid),
+                        message=message,
+                    )
+
             elif target == "broadcast":
                 await connection_manager.broadcast(message)
 
@@ -172,10 +190,8 @@ class RedisPubSubManager:
                     target,
                 )
 
-        except (ValueError, KeyError, TypeError):
-            logger.exception(
-                "Invalid Redis Pub/Sub event"
-            )
+        except ValueError, KeyError, TypeError:
+            logger.exception("Invalid Redis Pub/Sub event")
 
 
 redis_pubsub_manager = RedisPubSubManager()

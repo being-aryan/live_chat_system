@@ -9,8 +9,8 @@ from app.core.dependencies import get_current_user
 from app.database.dependencies import get_db
 from app.managers.presence_manager import PresenceManager
 from app.models.user import User
-from app.repositories.user_repository import UserRepository
 from app.repositories.conversation_repository import ConversationRepository
+from app.repositories.user_repository import UserRepository
 from app.schemas.presence import PresenceResponse
 
 router = APIRouter(
@@ -41,12 +41,10 @@ async def get_user_presence(
 ):
     await PresenceManager.record_user_active(current_user.id)
     if user_id != current_user.id:
-        has_common_conversation = (
-            await ConversationRepository.have_common_conversation(
-                db=db,
-                first_user_id=current_user.id,
-                second_user_id=user_id,
-            )
+        has_common_conversation = await ConversationRepository.have_common_conversation(
+            db=db,
+            first_user_id=current_user.id,
+            second_user_id=user_id,
         )
         if not has_common_conversation:
             raise HTTPException(
@@ -59,7 +57,7 @@ async def get_user_presence(
         user_id=user_id,
     )
 
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or not user.is_email_verified:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",

@@ -15,18 +15,33 @@ return current
 """
 
 
+def _extract_client_ip(request: Request) -> str:
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded_for = request.headers.get("x-forwarded-for", "")
+        if forwarded_for:
+            first_ip = forwarded_for.split(",")[0].strip()
+            if first_ip:
+                return first_ip
+        real_ip = request.headers.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip
+    return request.client.host if request.client else "unknown"
+
+
 async def enforce_rate_limit(
     request: Request,
     scope: str,
     identity: str | None = None,
     limit: int | None = None,
+    window_seconds: int | None = None,
 ) -> None:
-    client_host = request.client.host if request.client else "unknown"
-    subject = identity or client_host
+    subject = identity or _extract_client_ip(request)
     digest = hashlib.sha256(subject.lower().encode("utf-8")).hexdigest()
     key = f"rate-limit:{scope}:{digest}"
-    maximum = limit or settings.RATE_LIMIT_LOGIN
-    window = settings.RATE_LIMIT_WINDOW_SECONDS
+    maximum = settings.RATE_LIMIT_LOGIN if limit is None else limit
+    window = (
+        settings.RATE_LIMIT_WINDOW_SECONDS if window_seconds is None else window_seconds
+    )
 
     try:
         count = await redis_client.eval(

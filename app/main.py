@@ -1,4 +1,3 @@
-
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -13,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.router import router as api_v1_router
 from app.config import settings
+from app.core.firebase import initialize_firebase, shutdown_firebase
 from app.core.logging import setup_logging
 from app.database.connection import engine
 from app.database.dependencies import get_db
@@ -32,9 +32,7 @@ async def cleanup_stale_presence() -> None:
         try:
             await PresenceManager.cleanup_expired_users()
 
-            processed_users = (
-                await PresenceManager.process_pending_offline_users()
-            )
+            processed_users = await PresenceManager.process_pending_offline_users()
 
             if processed_users:
                 logger.info(
@@ -46,9 +44,9 @@ async def cleanup_stale_presence() -> None:
             logger.exception("Stale presence cleanup failed")
 
         except SQLAlchemyError:
-            logger.exception(
-                "Database error during stale presence cleanup"
-            )
+            logger.exception("Database error during stale presence cleanup")
+        except Exception:
+            logger.exception("Unexpected error during stale presence cleanup")
 
         await asyncio.sleep(PRESENCE_CLEANUP_INTERVAL)
 
@@ -58,8 +56,13 @@ async def lifespan(app: FastAPI):
     logger.info("Application starting")
 
     cleanup_task = None
+    firebase_app = None
 
     try:
+        firebase_app = initialize_firebase()
+        app.state.firebase_app = firebase_app
+        logger.info("Firebase Admin SDK initialized")
+
         await redis_client.ping()
         logger.info("Redis connection established")
 
@@ -87,8 +90,9 @@ async def lifespan(app: FastAPI):
         await redis_pubsub_manager.stop()
         await redis_client.aclose()
         await engine.dispose()
+        shutdown_firebase(firebase_app)
 
-        logger.info("Redis and database connections closed")
+        logger.info("Redis, database, and Firebase resources closed")
 
 
 app = FastAPI(

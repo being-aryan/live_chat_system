@@ -1,11 +1,10 @@
-
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.database.redis import redis_client
 
 from app.config import settings
 from app.core.jwt import create_access_token
@@ -13,28 +12,40 @@ from app.core.security import (
     generate_refresh_token,
     hash_refresh_token,
 )
+from app.database.redis import redis_client
 from app.models.user_session import UserSession
+from app.repositories.device_token_repository import DeviceTokenRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.user_session_repository import (
     UserSessionRepository,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class SessionManager:
-    REVOKED_SESSIONS_KEY = "auth:revoked_sessions"
+    REVOKED_SESSION_PREFIX = "auth:revoked_session:"
 
     @staticmethod
     async def _cache_revoked_sessions(session_ids: list[UUID]) -> None:
         if not session_ids:
             return
-        await redis_client.sadd(
-            SessionManager.REVOKED_SESSIONS_KEY,
-            *(str(session_id) for session_id in session_ids),
-        )
-        await redis_client.expire(
-            SessionManager.REVOKED_SESSIONS_KEY,
-            (settings.REFRESH_TOKEN_EXPIRE_DAYS + 1) * 86400,
-        )
+        ttl = (settings.REFRESH_TOKEN_EXPIRE_DAYS + 1) * 86400
+        try:
+            async with redis_client.pipeline(transaction=False) as pipe:
+                for session_id in session_ids:
+                    pipe.set(
+                        f"{SessionManager.REVOKED_SESSION_PREFIX}{session_id}",
+                        "1",
+                        ex=ttl,
+                    )
+                await pipe.execute()
+        except RedisError:
+            # PostgreSQL remains authoritative for HTTP auth; WebSocket checks
+            # also revalidate the session against PostgreSQL on each heartbeat.
+            logger.warning(
+                "Could not cache revoked session IDs in Redis", exc_info=True
+            )
 
     @staticmethod
     async def create_session(
@@ -51,8 +62,7 @@ class SessionManager:
                 user_id=user_id,
                 family_id=uuid.uuid4(),
                 refresh_token_hash=refresh_token_hash,
-                expires_at=now
-                + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+                expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
             )
 
             await UserSessionRepository.create(
@@ -92,13 +102,19 @@ class SessionManager:
 
             if session.revoked_at is not None:
                 if session.replaced_by_id is not None:
-                    family_sessions = await UserSessionRepository.get_sessions_by_family(
-                        db=db,
-                        family_id=session.family_id,
+                    family_sessions = (
+                        await UserSessionRepository.get_sessions_by_family(
+                            db=db,
+                            family_id=session.family_id,
+                        )
                     )
                     await UserSessionRepository.revoke_family(
                         db=db,
                         family_id=session.family_id,
+                    )
+                    await DeviceTokenRepository.delete_by_session_ids(
+                        db=db,
+                        session_ids=[item.id for item in family_sessions],
                     )
 
                     await db.commit()
@@ -107,8 +123,7 @@ class SessionManager:
                     )
 
                     raise ValueError(
-                        "Refresh token reuse detected. "
-                        "Session family revoked."
+                        "Refresh token reuse detected. Session family revoked."
                     )
 
                 raise ValueError("Refresh token has been revoked")
@@ -123,7 +138,7 @@ class SessionManager:
                 user_id=session.user_id,
             )
 
-            if user is None or not user.is_active:
+            if user is None or not user.is_active or not user.is_email_verified:
                 family_sessions = await UserSessionRepository.get_sessions_by_family(
                     db=db,
                     family_id=session.family_id,
@@ -131,6 +146,10 @@ class SessionManager:
                 await UserSessionRepository.revoke_family(
                     db=db,
                     family_id=session.family_id,
+                )
+                await DeviceTokenRepository.delete_by_session_ids(
+                    db=db,
+                    session_ids=[item.id for item in family_sessions],
                 )
 
                 await db.commit()
@@ -145,11 +164,8 @@ class SessionManager:
             new_session = UserSession(
                 user_id=session.user_id,
                 family_id=session.family_id,
-                refresh_token_hash=hash_refresh_token(
-                    new_refresh_token
-                ),
-                expires_at=now
-                + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+                refresh_token_hash=hash_refresh_token(new_refresh_token),
+                expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
             )
 
             await UserSessionRepository.create(
@@ -161,6 +177,11 @@ class SessionManager:
                 db=db,
                 old_session=session,
                 new_session=new_session,
+            )
+            await DeviceTokenRepository.reassign_session(
+                db=db,
+                old_session_id=session.id,
+                new_session_id=new_session.id,
             )
 
             access_token = create_access_token(
@@ -182,6 +203,7 @@ class SessionManager:
     async def logout(
         db: AsyncSession,
         refresh_token: str,
+        fcm_token: str | None = None,
     ) -> UUID | None:
         try:
             token_hash = hash_refresh_token(refresh_token)
@@ -201,6 +223,22 @@ class SessionManager:
                 db=db,
                 session=session,
             )
+            await DeviceTokenRepository.delete_by_session_ids(
+                db=db,
+                session_ids=[session.id],
+            )
+            if fcm_token:
+                token_hash_fcm = DeviceTokenRepository.hash_token(fcm_token.strip())
+                from sqlalchemy import delete
+
+                from app.models.device_token import DeviceToken
+
+                await db.execute(
+                    delete(DeviceToken).where(
+                        DeviceToken.token_hash == token_hash_fcm,
+                        DeviceToken.user_id == user_id,
+                    )
+                )
 
             await db.commit()
             await SessionManager._cache_revoked_sessions([session.id])
@@ -221,11 +259,13 @@ class SessionManager:
                 db=db,
                 user_id=user_id,
             )
-            revoked_count = (
-                await UserSessionRepository.revoke_all_for_user(
-                    db=db,
-                    user_id=user_id,
-                )
+            revoked_count = await UserSessionRepository.revoke_all_for_user(
+                db=db,
+                user_id=user_id,
+            )
+            await DeviceTokenRepository.delete_all_for_user(
+                db=db,
+                user_id=user_id,
             )
 
             await db.commit()
@@ -278,6 +318,10 @@ class SessionManager:
             await UserSessionRepository.revoke_family(
                 db=db,
                 family_id=session.family_id,
+            )
+            await DeviceTokenRepository.delete_by_session_ids(
+                db=db,
+                session_ids=[item.id for item in family_sessions],
             )
 
             await db.commit()

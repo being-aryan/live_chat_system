@@ -20,6 +20,7 @@ from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.message_repository import MessageRepository
 from app.schemas.message import MessageCreate, MessageResponse
 from app.schemas.message_receipt import MessageReceiptResponse
+from app.services.notification_service import NotificationService
 from app.websocket.connection_manager import manager
 from app.websocket.redis_manager import redis_pubsub_manager
 
@@ -54,7 +55,7 @@ async def is_session_active(
 
     async with AsyncSessionLocal() as db:
         user = await UserRepository.get_by_id(db=db, user_id=user_id)
-        if user is None or not user.is_active:
+        if user is None or not user.is_active or not user.is_email_verified:
             return False
         session = await UserSessionRepository.get_active_session(
             db=db,
@@ -78,10 +79,9 @@ async def maintain_presence(
                 await websocket.close(code=1008, reason="Access token expired")
                 return
 
-            if await redis_client.sismember(
-                "auth:revoked_sessions",
-                str(session_id),
-            ):
+            if await redis_client.exists(
+                f"auth:revoked_session:{session_id}"
+            ) or not await is_session_active(user_id, session_id):
                 await websocket.close(code=1008, reason="Session revoked")
                 return
 
@@ -92,16 +92,18 @@ async def maintain_presence(
             if not is_active:
                 await websocket.close(code=1013, reason="Presence expired")
                 return
-        except (RuntimeError, WebSocketDisconnect):
+        except RuntimeError, WebSocketDisconnect:
             return
-        except RedisError:
-            logger.exception("Redis heartbeat failed for user %s", user_id)
+        except RedisError, SQLAlchemyError:
+            logger.exception(
+                "Heartbeat/authentication check failed for user %s", user_id
+            )
             try:
                 await websocket.close(
                     code=1013,
                     reason="Authentication or presence service unavailable",
                 )
-            except (RuntimeError, WebSocketDisconnect):
+            except RuntimeError, WebSocketDisconnect:
                 pass
             return
 
@@ -128,15 +130,20 @@ async def handle_message_send(
                 conversation_id=conversation_id,
             )
 
-            member_ids = [
-                member.user_id
-                for member in conversation.members
-                if member.user_id != user_id
-            ]
+            if conversation is None:
+                await send_error(
+                    websocket, "conversation_not_found", "Conversation not found"
+                )
+                return
 
-            message_data = MessageResponse.model_validate(
-                message
-            ).model_dump(mode="json")
+            # Publish to every member, including the sender's other active tabs.
+            member_ids = [member.user_id for member in conversation.members]
+            recipient_ids = [uid for uid in member_ids if uid != user_id]
+            sender_name = message.sender.username
+
+            message_data = MessageResponse.model_validate(message).model_dump(
+                mode="json"
+            )
 
         await websocket.send_json(
             {
@@ -167,6 +174,14 @@ async def handle_message_send(
                 "Message saved, but realtime delivery is unavailable. "
                 "Refresh the conversation to sync.",
             )
+
+        NotificationService.schedule_new_message_notifications(
+            conversation_id=message.conversation_id,
+            sender_id=user_id,
+            sender_name=sender_name,
+            message_id=message.id,
+            recipient_ids=recipient_ids,
+        )
 
     except (ValueError, ValidationError, KeyError) as exc:
         await send_error(
@@ -209,12 +224,10 @@ async def handle_message_receipt(
                     current_user_id=user_id,
                 )
             else:
-                receipt = (
-                    await MessageReceiptManager.mark_message_delivered(
-                        db=db,
-                        message_id=message_id,
-                        current_user_id=user_id,
-                    )
+                receipt = await MessageReceiptManager.mark_message_delivered(
+                    db=db,
+                    message_id=message_id,
+                    current_user_id=user_id,
                 )
 
             message = await MessageRepository.get_by_id(
@@ -222,25 +235,19 @@ async def handle_message_receipt(
                 message_id=message_id,
             )
 
-            sender_id = message.sender_id
+            if message is None:
+                await send_error(websocket, "message_not_found", "Message not found")
+                return
 
-            receipt_data = MessageReceiptResponse.model_validate(
-                receipt
-            ).model_dump(mode="json")
+            receipt_data = MessageReceiptResponse.model_validate(receipt).model_dump(
+                mode="json"
+            )
 
         await websocket.send_json(
             {
                 "type": f"message.{receipt_type}.ack",
                 "data": receipt_data,
             }
-        )
-
-        await redis_pubsub_manager.publish_to_user(
-            user_id=sender_id,
-            message={
-                "type": f"message.{receipt_type}",
-                "data": receipt_data,
-            },
         )
 
     except (ValueError, ValidationError, KeyError) as exc:
@@ -279,7 +286,7 @@ async def handle_message_receipt(
 @router.websocket("/ws/connect")
 async def websocket_endpoint(websocket: WebSocket):
     origin = websocket.headers.get("origin")
-    if origin not in settings.ALLOWED_ORIGINS:
+    if origin is not None and origin not in settings.ALLOWED_ORIGINS:
         await websocket.close(code=1008, reason="Origin not allowed")
         return
 
@@ -298,13 +305,11 @@ async def websocket_endpoint(websocket: WebSocket):
         ):
             await websocket.close(code=1008, reason="Authentication required")
             return
-        ticket_data = await WebSocketTicketManager.consume_ticket(
-            auth_event["ticket"]
-        )
+        ticket_data = await WebSocketTicketManager.consume_ticket(auth_event["ticket"])
     except TimeoutError:
         await websocket.close(code=1008, reason="Authentication timeout")
         return
-    except (json.JSONDecodeError, RedisError):
+    except json.JSONDecodeError, RedisError:
         await websocket.close(
             code=1013,
             reason="Authentication service unavailable",
@@ -323,10 +328,7 @@ async def websocket_endpoint(websocket: WebSocket):
         if int(time.time()) >= access_expires_at:
             await websocket.close(code=1008, reason="Access token expired")
             return
-        if await redis_client.sismember(
-            "auth:revoked_sessions",
-            str(session_id),
-        ):
+        if await redis_client.exists(f"auth:revoked_session:{session_id}"):
             await websocket.close(code=1008, reason="Session revoked")
             return
         if not await is_session_active(user_id, session_id):
@@ -335,7 +337,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 reason="Session expired or revoked",
             )
             return
-    except (RedisError, SQLAlchemyError):
+    except RedisError, SQLAlchemyError:
         logger.exception("WebSocket authentication failed for user %s", user_id)
         await websocket.close(
             code=1013,
@@ -382,9 +384,14 @@ async def websocket_endpoint(websocket: WebSocket):
             raw_message = await websocket.receive_text()
 
             rate_key = f"ws-rate:{user_id}:{int(time.time())}"
-            message_count = await redis_client.incr(rate_key)
-            if message_count == 1:
-                await redis_client.expire(rate_key, 2)
+            message_count = await redis_client.eval(
+                "local n=redis.call('INCR',KEYS[1]); "
+                "if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]); end; "
+                "return n",
+                1,
+                rate_key,
+                2,
+            )
             if message_count > settings.WEBSOCKET_MAX_MESSAGES_PER_SECOND:
                 await send_error(
                     websocket,
@@ -444,7 +451,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 code=1013,
                 reason="Rate limiting service unavailable",
             )
-        except (RuntimeError, WebSocketDisconnect):
+        except RuntimeError, WebSocketDisconnect:
             pass
     finally:
         heartbeat_task.cancel()

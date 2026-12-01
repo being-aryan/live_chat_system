@@ -2,12 +2,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.database.redis import redis_client
 
 from app.core.dependencies import get_current_user
 from app.database.dependencies import get_db
+from app.database.redis import redis_client
 from app.managers.conversation_manager import ConversationManager
 from app.models.user import User
 from app.repositories.conversation_repository import (
@@ -15,9 +15,9 @@ from app.repositories.conversation_repository import (
 )
 from app.schemas.conversation import (
     ConversationDetailResponse,
+    ConversationInboxResponse,
     ConversationResponse,
     DirectConversationCreate,
-    ConversationInboxResponse,
     GroupConversationCreate,
     GroupMemberAdd,
     GroupNameUpdate,
@@ -260,27 +260,58 @@ class TypingRequest(BaseModel):
 async def send_typing_indicator(
     conversation_id: UUID,
     payload: TypingRequest,
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    is_member = await ConversationRepository.is_member(
+        db, conversation_id, current_user.id
+    )
+    if not is_member:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found"
+        )
+
     key = f"typing:{conversation_id}:{current_user.id}"
-    if payload.is_typing:
-        await redis_client.set(key, current_user.username, ex=4)
-    else:
-        await redis_client.delete(key)
+    try:
+        if payload.is_typing:
+            await redis_client.set(key, current_user.username, ex=4)
+        else:
+            await redis_client.delete(key)
+    except RedisError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Typing service temporarily unavailable",
+        ) from None
     return {"status": "ok"}
 
 
 @router.get("/{conversation_id}/typing")
 async def get_typing_indicator(
     conversation_id: UUID,
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    keys = await redis_client.keys(f"typing:{conversation_id}:*")
+    is_member = await ConversationRepository.is_member(
+        db, conversation_id, current_user.id
+    )
+    if not is_member:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found"
+        )
+
     typing_users = []
-    for k in keys:
-        uid = k.split(":")[-1]
-        if uid != str(current_user.id):
-            name = await redis_client.get(k)
-            if name:
-                typing_users.append(name)
+    pattern = f"typing:{conversation_id}:*"
+    try:
+        keys = [key async for key in redis_client.scan_iter(match=pattern, count=100)]
+        if keys:
+            values = await redis_client.mget(keys)
+            for key, name in zip(keys, values, strict=False):
+                uid = key.rsplit(":", 1)[-1]
+                if uid != str(current_user.id) and name:
+                    typing_users.append(name)
+    except RedisError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Typing service temporarily unavailable",
+        ) from None
     return {"typing_users": typing_users}

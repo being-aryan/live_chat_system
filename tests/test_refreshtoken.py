@@ -41,10 +41,7 @@ def test_different_tokens():
 
     assert token_one != token_two
 
-    assert (
-        hash_refresh_token(token_one)
-        != hash_refresh_token(token_two)
-    )
+    assert hash_refresh_token(token_one) != hash_refresh_token(token_two)
 
     print("PASS: Different tokens produce different hashes")
 

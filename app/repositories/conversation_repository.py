@@ -25,14 +25,18 @@ class ConversationRepository:
     async def get_by_id(
         db: AsyncSession,
         conversation_id: UUID,
+        lock: bool = False,
     ) -> Conversation | None:
-        result = await db.execute(
+        statement = (
             select(Conversation)
             .options(
                 selectinload(Conversation.members).selectinload(ConversationMember.user)
             )
             .where(Conversation.id == conversation_id)
         )
+        if lock:
+            statement = statement.with_for_update()
+        result = await db.execute(statement)
         return result.scalar_one_or_none()
 
     @staticmethod
@@ -75,6 +79,24 @@ class ConversationRepository:
             )
         )
         return result.scalar_one_or_none() is not None
+
+    @staticmethod
+    async def get_co_participant_ids(
+        db: AsyncSession,
+        user_id: UUID,
+    ) -> list[UUID]:
+        user_conversations = select(ConversationMember.conversation_id).where(
+            ConversationMember.user_id == user_id
+        )
+        result = await db.execute(
+            select(ConversationMember.user_id)
+            .distinct()
+            .where(
+                ConversationMember.conversation_id.in_(user_conversations),
+                ConversationMember.user_id != user_id,
+            )
+        )
+        return list(result.scalars().all())
 
     @staticmethod
     async def get_member(

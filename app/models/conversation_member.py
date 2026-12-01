@@ -11,6 +11,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm.exc import DetachedInstanceError
 
 from app.database.base import Base
 
@@ -75,6 +76,5 @@ class ConversationMember(Base):
     def username(self) -> str | None:
         try:
             return self.user.username if self.user else None
-        except Exception:
+        except DetachedInstanceError:
             return None
-

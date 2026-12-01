@@ -1,10 +1,50 @@
+
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
+
+# Python virtual environments
 .venv/
+venv/
+env/
+
+# Python cache
 __pycache__/
 *.py[cod]
+
+# Testing and coverage
 .pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Linting and type checking
 .ruff_cache/
 .mypy_cache/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
 .DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Build files
+build/
+dist/
+*.egg-info/
+
+# Firebase credentials
+secrets/
+serviceAccountKey.json
+firebase-service-account.json
+
+# Private keys
+*.pem
+*.key

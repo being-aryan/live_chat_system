@@ -1,4 +1,3 @@
-import json
 import logging
 import time
 from datetime import UTC, datetime
@@ -8,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database.connection import AsyncSessionLocal
 from app.database.redis import redis_client
+from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.user_repository import UserRepository
 from app.websocket.redis_manager import redis_pubsub_manager
 
@@ -188,17 +188,33 @@ class PresenceManager:
     return redis.call("ZCARD", connection_key)
     """
 
-    FINALIZE_OFFLINE_SCRIPT = """
-    local connection_key = KEYS[1]
+    RECORD_HTTP_ACTIVE_SCRIPT = """
+    local http_key = KEYS[1]
     local global_key = KEYS[2]
     local pending_key = KEYS[3]
     local generation_key = KEYS[4]
 
     local user_id = ARGV[1]
+    local expires_at = tonumber(ARGV[3])
+    local ttl = tonumber(ARGV[4])
+
+    redis.call("SET", http_key, "1", "EX", ttl)
+    redis.call("ZADD", global_key, expires_at, user_id)
+    redis.call("ZREM", pending_key, user_id)
+    redis.call("INCR", generation_key)
+    return 1
+    """
+
+    FINALIZE_OFFLINE_SCRIPT = """
+    local connection_key = KEYS[1]
+    local global_key = KEYS[2]
+    local pending_key = KEYS[3]
+    local generation_key = KEYS[4]
+    local http_key = KEYS[5]
+
+    local user_id = ARGV[1]
     local expected_generation = tonumber(ARGV[2])
     local now = tonumber(ARGV[3])
-    local channel = ARGV[4]
-    local payload = ARGV[5]
 
     local current_generation = tonumber(
         redis.call("GET", generation_key) or "0"
@@ -218,6 +234,19 @@ class PresenceManager:
 
     redis.call("ZREMRANGEBYSCORE", connection_key, "-inf", now)
 
+    local http_ttl = redis.call("PTTL", http_key)
+    if http_ttl > 0 then
+        redis.call("ZADD", global_key, now + http_ttl, user_id)
+        redis.call("ZREM", pending_key, user_id)
+        return 0
+    end
+
+    local global_expiry = tonumber(redis.call("ZSCORE", global_key, user_id) or "0")
+    if global_expiry > now then
+        redis.call("ZREM", pending_key, user_id)
+        return 0
+    end
+
     local remaining_count = redis.call("ZCARD", connection_key)
 
     if remaining_count > 0 then
@@ -235,7 +264,6 @@ class PresenceManager:
         return 0
     end
 
-    redis.call("PUBLISH", channel, payload)
     redis.call("ZREM", pending_key, user_id)
     redis.call("ZREM", global_key, user_id)
 
@@ -323,13 +351,20 @@ class PresenceManager:
     @classmethod
     async def record_user_active(cls, user_id: UUID) -> None:
         try:
-            key = f"{cls.HTTP_PRESENCE_KEY_PREFIX}{user_id}"
             now = int(time.time() * 1000)
             expires_at = now + (cls.HTTP_TTL_SECONDS * 1000)
-            pipe = redis_client.pipeline()
-            pipe.set(key, "1", ex=cls.HTTP_TTL_SECONDS)
-            pipe.zadd(cls.GLOBAL_PRESENCE_KEY, {str(user_id): expires_at})
-            await pipe.execute()
+            await redis_client.eval(
+                cls.RECORD_HTTP_ACTIVE_SCRIPT,
+                4,
+                f"{cls.HTTP_PRESENCE_KEY_PREFIX}{user_id}",
+                cls.GLOBAL_PRESENCE_KEY,
+                cls.PENDING_OFFLINE_KEY,
+                cls._get_generation_key(user_id),
+                str(user_id),
+                now,
+                expires_at,
+                cls.HTTP_TTL_SECONDS,
+            )
         except Exception:
             logger.exception("Failed to record active presence for user %s", user_id)
 
@@ -344,7 +379,12 @@ class PresenceManager:
             pipe.zrem(cls.GLOBAL_PRESENCE_KEY, str(user_id))
             pipe.zrem(cls.PENDING_OFFLINE_KEY, str(user_id))
             await pipe.execute()
-            await cls.mark_user_offline(user_id, datetime.now(UTC))
+            saved_last_seen = await cls.mark_user_offline(user_id, datetime.now(UTC))
+            await cls.broadcast_presence(
+                user_id=user_id,
+                is_online=False,
+                last_seen=saved_last_seen,
+            )
         except Exception:
             logger.exception("Failed to record offline presence for user %s", user_id)
 
@@ -362,7 +402,9 @@ class PresenceManager:
         if connection_count > 0:
             return True
 
-        http_active = await redis_client.exists(f"{cls.HTTP_PRESENCE_KEY_PREFIX}{user_id}")
+        http_active = await redis_client.exists(
+            f"{cls.HTTP_PRESENCE_KEY_PREFIX}{user_id}"
+        )
         return bool(http_active)
 
     @classmethod
@@ -429,39 +471,32 @@ class PresenceManager:
 
                 last_seen = datetime.now(UTC)
 
-                message = {
-                    "type": "presence.update",
-                    "data": {
-                        "user_id": str(user_id),
-                        "is_online": False,
-                        "last_seen": (last_seen.isoformat() if last_seen else None),
-                    },
-                }
-
-                event = {
-                    "target": "broadcast",
-                    "message": message,
-                }
+                # Persist last_seen first. If PostgreSQL is unavailable, leave the
+                # pending Redis entry untouched so the next cleanup pass retries it.
+                await cls.mark_user_offline(user_id, last_seen)
 
                 result = await redis_client.eval(
                     cls.FINALIZE_OFFLINE_SCRIPT,
-                    4,
+                    5,
                     cls._get_connection_key(user_id),
                     cls.GLOBAL_PRESENCE_KEY,
                     cls.PENDING_OFFLINE_KEY,
                     cls._get_generation_key(user_id),
+                    f"{cls.HTTP_PRESENCE_KEY_PREFIX}{user_id}",
                     str(user_id),
                     generation,
                     int(time.time() * 1000),
-                    cls.CLEANUP_CHANNEL,
-                    json.dumps(event),
                 )
 
                 if result == 1:
-                    await cls.mark_user_offline(user_id, last_seen)
+                    await cls.broadcast_presence(
+                        user_id=user_id,
+                        is_online=False,
+                        last_seen=last_seen,
+                    )
                     processed_users.append(user_id)
 
-            except (ValueError, SQLAlchemyError):
+            except ValueError, SQLAlchemyError:
                 logger.exception(
                     "Failed to process pending offline event for user %s",
                     user_id_value,
@@ -496,7 +531,14 @@ class PresenceManager:
         is_online: bool,
         last_seen: datetime | None = None,
     ) -> None:
-        await redis_pubsub_manager.publish_broadcast(
+        async with AsyncSessionLocal() as db:
+            co_participants = await ConversationRepository.get_co_participant_ids(
+                db=db,
+                user_id=user_id,
+            )
+        target_ids = list(dict.fromkeys([*co_participants, user_id]))
+        await redis_pubsub_manager.publish_to_users(
+            target_ids,
             {
                 "type": "presence.update",
                 "data": {
@@ -504,5 +546,5 @@ class PresenceManager:
                     "is_online": is_online,
                     "last_seen": (last_seen.isoformat() if last_seen else None),
                 },
-            }
+            },
         )

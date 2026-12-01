@@ -17,6 +17,7 @@ from app.schemas.message import (
     MessageResponse,
     MessageUpdate,
 )
+from app.services.notification_service import NotificationService
 from app.websocket.redis_manager import redis_pubsub_manager
 
 logger = logging.getLogger(__name__)
@@ -31,25 +32,26 @@ async def publish_message_event(
     db: AsyncSession,
     message,
     event_type: str,
-    sender_id: UUID,
-) -> None:
+) -> list[UUID]:
     conversation = await ConversationRepository.get_by_id(
         db=db,
         conversation_id=message.conversation_id,
     )
     if conversation is None:
-        return
+        return []
 
     payload = MessageResponse.model_validate(message).model_dump(mode="json")
     if message.deleted_at is not None:
         payload["content"] = None
 
-    for member in conversation.members:
-        if member.user_id != sender_id:
-            await redis_pubsub_manager.publish_to_user(
-                user_id=member.user_id,
-                message={"type": event_type, "data": payload},
-            )
+    member_ids = [member.user_id for member in conversation.members]
+    for member_id in member_ids:
+        # Include the sender so their other browser tabs/devices stay in sync.
+        await redis_pubsub_manager.publish_to_user(
+            user_id=member_id,
+            message={"type": event_type, "data": payload},
+        )
+    return member_ids
 
 
 @router.post(
@@ -70,26 +72,28 @@ async def create_message(
             current_user_id=current_user.id,
             content=payload.content,
         )
+        recipient_ids: list[UUID] | None = None
         try:
-            await publish_message_event(
-                db, message, "message.new", current_user.id
-            )
+            member_ids = await publish_message_event(db, message, "message.new")
+            recipient_ids = [uid for uid in member_ids if uid != current_user.id]
         except Exception:
             logger.exception(
                 "Message %s saved but realtime publish failed",
                 message.id,
             )
-        return MessageResponse(
-            id=message.id,
+
+        NotificationService.schedule_new_message_notifications(
             conversation_id=message.conversation_id,
-            sender_id=message.sender_id,
-            sender_username=current_user.username,
-            content=message.content,
-            created_at=message.created_at,
-            updated_at=message.updated_at,
-            deleted_at=message.deleted_at,
-            is_delivered=False,
-            is_read=False,
+            sender_id=current_user.id,
+            sender_name=message.sender.username,
+            message_id=message.id,
+            recipient_ids=recipient_ids,
+        )
+
+        return MessageResponse.model_validate(message).model_copy(
+            update={
+                "content": None if message.deleted_at is not None else message.content
+            }
         )
     except ValueError as exc:
         error_message = str(exc)
@@ -187,25 +191,16 @@ async def update_message(
             content=payload.content,
         )
         try:
-            await publish_message_event(
-                db, message, "message.updated", current_user.id
-            )
+            await publish_message_event(db, message, "message.updated")
         except Exception:
             logger.exception(
                 "Message %s updated but realtime publish failed",
                 message.id,
             )
-        return MessageResponse(
-            id=message.id,
-            conversation_id=message.conversation_id,
-            sender_id=message.sender_id,
-            sender_username=current_user.username,
-            content=message.content,
-            created_at=message.created_at,
-            updated_at=message.updated_at,
-            deleted_at=message.deleted_at,
-            is_delivered=False,
-            is_read=False,
+        return MessageResponse.model_validate(message).model_copy(
+            update={
+                "content": None if message.deleted_at is not None else message.content
+            }
         )
     except ValueError as exc:
         error_message = str(exc)
@@ -241,9 +236,7 @@ async def delete_message(
             current_user_id=current_user.id,
         )
         try:
-            await publish_message_event(
-                db, message, "message.deleted", current_user.id
-            )
+            await publish_message_event(db, message, "message.deleted")
         except Exception:
             logger.exception(
                 "Message %s deleted but realtime publish failed",

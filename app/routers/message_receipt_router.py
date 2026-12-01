@@ -1,8 +1,7 @@
 from uuid import UUID
 
-from pydantic import BaseModel
-
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
@@ -15,6 +14,7 @@ from app.schemas.message_receipt import (
     MessageReceiptListResponse,
     MessageReceiptResponse,
 )
+
 
 class BulkReadRequest(BaseModel):
     last_read_message_id: UUID
@@ -31,6 +31,10 @@ conversation_router = APIRouter(
 )
 
 
+@conversation_router.patch(
+    "/messages/{message_id}/delivered",
+    response_model=MessageReceiptResponse,
+)
 @router.patch(
     "/{message_id}/delivered",
     response_model=MessageReceiptResponse,
@@ -70,6 +74,10 @@ async def mark_message_delivered(
         ) from exc
 
 
+@conversation_router.patch(
+    "/messages/{message_id}/read",
+    response_model=MessageReceiptResponse,
+)
 @router.patch(
     "/{message_id}/read",
     response_model=MessageReceiptResponse,
@@ -109,6 +117,10 @@ async def mark_message_read(
         ) from exc
 
 
+@conversation_router.get(
+    "/messages/{message_id}/receipts",
+    response_model=MessageReceiptListResponse,
+)
 @router.get(
     "/{message_id}/receipts",
     response_model=MessageReceiptListResponse,

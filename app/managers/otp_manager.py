@@ -27,11 +27,15 @@ class OTPManager:
     COOLDOWN_PREFIX = "auth:otp:email-verification:cooldown"
 
     @staticmethod
-    def _validate_secret() -> bytes:
+    def validate_configuration() -> bytes:
         secret = settings.OTP_SECRET_KEY
         if len(secret) < 32:
             raise RuntimeError("OTP_SECRET_KEY must contain at least 32 characters")
         return secret.encode("utf-8")
+
+    @staticmethod
+    def _validate_secret() -> bytes:
+        return OTPManager.validate_configuration()
 
     @classmethod
     def _otp_key(cls, user_id: UUID | str) -> str:
@@ -47,7 +51,7 @@ class OTPManager:
 
     @classmethod
     def hash_otp(cls, otp: str, user_id: UUID | str) -> str:
-        message = f"{cls.PURPOSE}:{user_id}:{otp}".encode("utf-8")
+        message = f"{cls.PURPOSE}:{user_id}:{otp}".encode()
         return hmac.new(
             cls._validate_secret(),
             message,

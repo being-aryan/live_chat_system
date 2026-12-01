@@ -67,5 +67,5 @@ class WebSocketTicketManager:
 
             return user_id, session_id, access_expires_at
 
-        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        except ValueError, TypeError, KeyError, json.JSONDecodeError:
             return None

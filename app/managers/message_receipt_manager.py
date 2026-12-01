@@ -1,9 +1,10 @@
+import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select, update
-
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.managers.presence_manager import PresenceManager
 from app.models.message import Message
@@ -15,9 +16,36 @@ from app.repositories.message_receipt_repository import (
     MessageReceiptRepository,
 )
 from app.repositories.message_repository import MessageRepository
+from app.schemas.message_receipt import MessageReceiptResponse
+from app.websocket.redis_manager import redis_pubsub_manager
+
+logger = logging.getLogger(__name__)
 
 
 class MessageReceiptManager:
+    @staticmethod
+    async def _publish_receipt_update(
+        receipt: MessageReceipt,
+        event_type: str,
+    ) -> None:
+        try:
+            message = receipt.message
+            if message is None:
+                return
+            payload = MessageReceiptResponse.model_validate(receipt).model_dump(
+                mode="json"
+            )
+            await redis_pubsub_manager.publish_to_user(
+                user_id=message.sender_id,
+                message={"type": event_type, "data": payload},
+            )
+        except Exception:
+            logger.exception(
+                "Failed to publish %s event for receipt %s",
+                event_type,
+                receipt.id,
+            )
+
     @staticmethod
     async def mark_conversation_read(
         db: AsyncSession,
@@ -31,9 +59,7 @@ class MessageReceiptManager:
                 conversation_id,
                 current_user_id,
             ):
-                raise PermissionError(
-                    "You are not a member of this conversation"
-                )
+                raise PermissionError("You are not a member of this conversation")
 
             anchor_result = await db.execute(
                 select(Message.created_at).where(
@@ -71,10 +97,22 @@ class MessageReceiptManager:
                     ),
                     read_at=now,
                 )
+                .returning(MessageReceipt.id)
             )
-            await db.commit()
+            updated_ids = list(result.scalars().all())
+            if updated_ids:
+                await db.commit()
+                receipt_result = await db.execute(
+                    select(MessageReceipt)
+                    .options(selectinload(MessageReceipt.message))
+                    .where(MessageReceipt.id.in_(updated_ids))
+                )
+                for receipt in receipt_result.scalars().all():
+                    await MessageReceiptManager._publish_receipt_update(
+                        receipt, "message.read"
+                    )
             await PresenceManager.record_user_active(current_user_id)
-            return result.rowcount or 0
+            return len(updated_ids)
         except Exception:
             await db.rollback()
             raise
@@ -121,8 +159,15 @@ class MessageReceiptManager:
             )
 
             await db.commit()
-            await db.refresh(receipt)
-
+            refreshed_result = await db.execute(
+                select(MessageReceipt)
+                .options(selectinload(MessageReceipt.message))
+                .where(MessageReceipt.id == receipt.id)
+            )
+            receipt = refreshed_result.scalar_one()
+            await MessageReceiptManager._publish_receipt_update(
+                receipt, "message.delivered"
+            )
             return receipt
 
         except Exception:
@@ -171,8 +216,13 @@ class MessageReceiptManager:
             )
 
             await db.commit()
-            await db.refresh(receipt)
-
+            refreshed_result = await db.execute(
+                select(MessageReceipt)
+                .options(selectinload(MessageReceipt.message))
+                .where(MessageReceipt.id == receipt.id)
+            )
+            receipt = refreshed_result.scalar_one()
+            await MessageReceiptManager._publish_receipt_update(receipt, "message.read")
             return receipt
 
         except Exception:

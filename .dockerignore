@@ -1,0 +1,34 @@
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+secrets/
+
+# Python virtual environment
+.venv/
+venv/
+env/
+
+# Git
+.git/
+.github/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+
+# Logs
+*.log

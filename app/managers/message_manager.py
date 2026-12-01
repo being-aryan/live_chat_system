@@ -1,9 +1,10 @@
+import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select, update
-from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.managers.presence_manager import PresenceManager
 from app.models.message import Message
@@ -16,9 +17,37 @@ from app.repositories.message_receipt_repository import (
 )
 from app.repositories.message_repository import MessageRepository
 from app.repositories.user_repository import UserRepository
+from app.schemas.message_receipt import MessageReceiptResponse
+from app.websocket.redis_manager import redis_pubsub_manager
+
+logger = logging.getLogger(__name__)
 
 
 class MessageManager:
+    @staticmethod
+    async def _publish_receipt_updates(
+        receipts: list[MessageReceipt],
+        event_type: str,
+    ) -> None:
+        for receipt in receipts:
+            try:
+                message = receipt.message
+                if message is None:
+                    continue
+                payload = MessageReceiptResponse.model_validate(receipt).model_dump(
+                    mode="json"
+                )
+                await redis_pubsub_manager.publish_to_user(
+                    user_id=message.sender_id,
+                    message={"type": event_type, "data": payload},
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to publish %s event for receipt %s",
+                    event_type,
+                    receipt.id,
+                )
+
     @staticmethod
     async def create_message(
         db: AsyncSession,
@@ -37,6 +66,8 @@ class MessageManager:
 
             if not user.is_active:
                 raise PermissionError("User account is inactive")
+            if not user.is_email_verified:
+                raise PermissionError("Email verification is required")
 
             conversation = await ConversationRepository.get_by_id(
                 db,
@@ -125,25 +156,43 @@ class MessageManager:
             if not is_member:
                 raise PermissionError("You are not a member of this conversation")
 
-            # Mark incoming undelivered messages as delivered
+            # Only write when there are newly delivered receipts. Streamlit polls
+            # this endpoint every 3 seconds, so an unconditional UPDATE/COMMIT
+            # would create needless database traffic.
             now = datetime.now(UTC)
-            undelivered_msg_ids = (
-                select(Message.id)
+            pending_result = await db.execute(
+                select(MessageReceipt.id)
+                .join(Message, Message.id == MessageReceipt.message_id)
                 .where(
                     Message.conversation_id == conversation_id,
                     Message.sender_id != current_user_id,
-                )
-            )
-            await db.execute(
-                update(MessageReceipt)
-                .where(
                     MessageReceipt.user_id == current_user_id,
                     MessageReceipt.delivered_at.is_(None),
-                    MessageReceipt.message_id.in_(undelivered_msg_ids),
                 )
-                .values(delivered_at=now)
             )
-            await db.commit()
+            pending_receipt_ids = list(pending_result.scalars().all())
+            if pending_receipt_ids:
+                update_result = await db.execute(
+                    update(MessageReceipt)
+                    .where(
+                        MessageReceipt.id.in_(pending_receipt_ids),
+                        MessageReceipt.delivered_at.is_(None),
+                    )
+                    .values(delivered_at=now)
+                    .returning(MessageReceipt.id)
+                )
+                updated_receipt_ids = list(update_result.scalars().all())
+                if updated_receipt_ids:
+                    await db.commit()
+                    receipt_result = await db.execute(
+                        select(MessageReceipt)
+                        .options(selectinload(MessageReceipt.message))
+                        .where(MessageReceipt.id.in_(updated_receipt_ids))
+                    )
+                    await MessageManager._publish_receipt_updates(
+                        list(receipt_result.scalars().all()),
+                        "message.delivered",
+                    )
             await PresenceManager.record_user_active(current_user_id)
 
             return await MessageRepository.get_conversation_messages(
@@ -176,6 +225,8 @@ class MessageManager:
 
             if not user.is_active:
                 raise PermissionError("User account is inactive")
+            if not user.is_email_verified:
+                raise PermissionError("Email verification is required")
 
             message = await MessageRepository.get_by_id(
                 db,
@@ -238,6 +289,8 @@ class MessageManager:
 
             if not user.is_active:
                 raise PermissionError("User account is inactive")
+            if not user.is_email_verified:
+                raise PermissionError("Email verification is required")
 
             message = await MessageRepository.get_by_id(
                 db,

@@ -1,0 +1,26 @@
+FROM python:3.14-slim
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    POETRY_NO_INTERACTION=1 \
+    POETRY_VIRTUALENVS_CREATE=false
+WORKDIR /app
+# Install Poetry
+RUN pip install --no-cache-dir poetry
+# Copy dependency manifests first for better layer caching
+COPY pyproject.toml poetry.lock* ./
+# Install runtime dependencies without installing the project package itself
+RUN poetry install --only main --no-root
+# Copy application code and Alembic migrations
+COPY app ./app
+COPY migrations ./migrations
+COPY alembic.ini ./
+# Create non-root user and secrets mount point
+RUN addgroup --system appgroup \
+    && adduser --system --ingroup appgroup appuser \
+    && mkdir -p /app/secrets \
+    && chown -R appuser:appgroup /app
+USER appuser
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" || exit 1
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]

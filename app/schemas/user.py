@@ -29,6 +29,7 @@ class UserResponse(BaseModel):
     username: str
     email: EmailStr
     is_active: bool
+    is_email_verified: bool
     created_at: datetime
     last_seen: datetime | None = None
 

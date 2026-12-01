@@ -33,7 +33,7 @@ class ConnectionManager:
         try:
             await websocket.send_json(message)
             return True
-        except (WebSocketDisconnect, RuntimeError):
+        except WebSocketDisconnect, RuntimeError:
             return False
 
     async def send_to_user(
@@ -53,7 +53,7 @@ class ConnectionManager:
             try:
                 await websocket.send_json(message)
                 successful_deliveries += 1
-            except (WebSocketDisconnect, RuntimeError):
+            except WebSocketDisconnect, RuntimeError:
                 disconnected_connections.add(websocket)
 
         for websocket in disconnected_connections:

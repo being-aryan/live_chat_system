@@ -27,10 +27,18 @@ class ConversationManager:
 
             other_user = await UserRepository.get_by_id(db, other_user_id)
 
-            if current_user is None or not current_user.is_active:
+            if (
+                current_user is None
+                or not current_user.is_active
+                or not current_user.is_email_verified
+            ):
                 raise ValueError("Current user is unavailable")
 
-            if other_user is None or not other_user.is_active:
+            if (
+                other_user is None
+                or not other_user.is_active
+                or not other_user.is_email_verified
+            ):
                 raise ValueError("The requested user is unavailable")
 
             existing_conversation = (
@@ -101,7 +109,9 @@ class ConversationManager:
         member_ids: list[UUID],
     ) -> Conversation:
         if creator_id in member_ids:
-            member_ids = [member_id for member_id in member_ids if member_id != creator_id]
+            member_ids = [
+                member_id for member_id in member_ids if member_id != creator_id
+            ]
         if not member_ids:
             raise ValueError("A group must include at least one other member")
 
@@ -110,7 +120,7 @@ class ConversationManager:
             users = []
             for member_id in unique_ids:
                 user = await UserRepository.get_by_id(db, member_id)
-                if user is None or not user.is_active:
+                if user is None or not user.is_active or not user.is_email_verified:
                     raise ValueError("One or more group members are unavailable")
                 users.append(user)
 
@@ -148,10 +158,12 @@ class ConversationManager:
         db: AsyncSession,
         conversation_id: UUID,
         user_id: UUID,
+        lock: bool = False,
     ) -> Conversation:
         conversation = await ConversationRepository.get_by_id(
             db,
             conversation_id,
+            lock=lock,
         )
         if conversation is None or conversation.conversation_type != "group":
             raise ValueError("Group not found")
@@ -193,10 +205,10 @@ class ConversationManager:
     ) -> Conversation:
         try:
             await ConversationManager._require_group_admin(
-                db, conversation_id, current_user_id
+                db, conversation_id, current_user_id, lock=True
             )
             user = await UserRepository.get_by_id(db, new_user_id)
-            if user is None or not user.is_active:
+            if user is None or not user.is_active or not user.is_email_verified:
                 raise ValueError("User is unavailable")
             existing = await ConversationRepository.get_member(
                 db, conversation_id, new_user_id
@@ -226,7 +238,7 @@ class ConversationManager:
     ) -> None:
         try:
             await ConversationManager._require_group_admin(
-                db, conversation_id, current_user_id
+                db, conversation_id, current_user_id, lock=True
             )
             member = await ConversationRepository.get_member(
                 db, conversation_id, member_user_id
@@ -248,8 +260,10 @@ class ConversationManager:
         current_user_id: UUID,
     ) -> None:
         try:
+            # Serialize all membership-leave operations for this group. This
+            # prevents two admins leaving concurrently and losing admin succession.
             conversation = await ConversationRepository.get_by_id(
-                db, conversation_id
+                db, conversation_id, lock=True
             )
             if conversation is None or conversation.conversation_type != "group":
                 raise ValueError("Group not found")
@@ -260,7 +274,8 @@ class ConversationManager:
                 raise ValueError("You are not a member of this group")
             if member.role == "admin":
                 remaining = [
-                    item for item in conversation.members
+                    item
+                    for item in conversation.members
                     if item.user_id != current_user_id
                 ]
                 if remaining:

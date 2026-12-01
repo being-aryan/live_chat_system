@@ -90,22 +90,18 @@ class Message(Base):
 
     @property
     def sender_username(self) -> str | None:
-        try:
-            return self.sender.username if self.sender else None
-        except Exception:
-            return None
+        return self.sender.username if self.sender else None
 
     @property
     def is_delivered(self) -> bool:
-        try:
-            return any(r.delivered_at is not None for r in self.receipts) if self.receipts else False
-        except Exception:
-            return False
+        # A group message is delivered only when every recipient has received it.
+        return bool(self.receipts) and all(
+            receipt.delivered_at is not None for receipt in self.receipts
+        )
 
     @property
     def is_read(self) -> bool:
-        try:
-            return any(r.read_at is not None for r in self.receipts) if self.receipts else False
-        except Exception:
-            return False
-
+        # A group message is read only when every recipient has read it.
+        return bool(self.receipts) and all(
+            receipt.read_at is not None for receipt in self.receipts
+        )

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
@@ -41,7 +41,9 @@ class UserRepository:
         db: AsyncSession,
         username: str,
     ) -> User | None:
-        result = await db.execute(select(User).where(User.username == username))
+        result = await db.execute(
+            select(User).where(func.lower(User.username) == username.lower())
+        )
 
         return result.scalar_one_or_none()
 
@@ -53,13 +55,20 @@ class UserRepository:
         limit: int = 20,
         offset: int = 0,
     ) -> list[User]:
-        search_term = f"%{query.strip()}%"
+        normalized = query.strip()
+        if len(normalized) < 2:
+            return []
+        escaped = (
+            normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        search_term = f"%{escaped}%"
         result = await db.execute(
             select(User)
             .where(
                 User.is_active.is_(True),
+                User.is_email_verified.is_(True),
                 User.id != exclude_user_id,
-                User.username.ilike(search_term),
+                User.username.ilike(search_term, escape="\\"),
             )
             .order_by(User.username.asc())
             .offset(offset)

@@ -21,9 +21,15 @@ async def search_users(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
+    normalized_query = q.strip()
+    if len(normalized_query) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Search query must contain at least 2 non-whitespace characters",
+        )
     return await UserRepository.search_users(
         db=db,
-        query=q,
+        query=normalized_query,
         exclude_user_id=current_user.id,
         limit=limit,
         offset=offset,
@@ -37,7 +43,7 @@ async def get_user_by_id(
     current_user: Annotated[User, Depends(get_current_user)],
 ):
     user = await UserRepository.get_by_id(db, user_id)
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or not user.is_email_verified:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
